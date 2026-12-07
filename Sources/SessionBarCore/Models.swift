@@ -57,7 +57,7 @@ public struct SessionRow: Identifiable, Sendable, Equatable {
     public var cwd: String
     public var folder: String = ""
     public var code: String = ""
-    /// interactive, bg, exec
+    /// interactive, bg, exec, app (a shared Codex server's thread), sdk (a script's)
     public var kind: String
     public var state: SessionState
     public var since: Date?
@@ -69,6 +69,10 @@ public struct SessionRow: Identifiable, Sendable, Equatable {
     /// The id of the session this one was started from, when it was started from one.
     public var parentId: String?
     public var children: [SessionRow] = []
+
+    /// Started by a script, not from a terminal or a session: a Codex server thread a script drives,
+    /// a `codex exec` with no terminal, a `claude -p` run. Hidden unless `showAutomation`.
+    public var isAutomation: Bool { kind == "sdk" || (kind == "exec" && tty == nil) }
 
     public init(id: String, agent: Agent, pid: Int32?, tty: String?, sessionId: String, name: String, cwd: String,
                 kind: String, state: SessionState, since: Date?) {

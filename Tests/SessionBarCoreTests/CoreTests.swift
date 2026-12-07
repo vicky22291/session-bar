@@ -293,3 +293,83 @@ private let home = "/Users/me"
         #expect(Set(rows.filter { $0.kind == "app" }.map(\.id)) == ["codex:app-new", "codex:app-busy"])
     }
 }
+
+@Suite struct AutomationTests {
+    static let ps = """
+      100     1 ??       /Applications/iTerm.app/Contents/MacOS/iTerm2
+      200   100 ttys001  -zsh
+      300   200 ttys001  claude
+      400   100 ttys002  /opt/homebrew/bin/codex
+      500     1 ??       /Users/me/.codex/packages/app-server-daemon/releases/1.0/bin/codex app-server --listen unix:// --managed-daemon
+      700     1 ??       .venv/bin/python -m pipeline listen
+      710   700 ??       /opt/homebrew/bin/codex -c features.plugins=false app-server
+      800   300 ??       python run.py
+      810   800 ??       /opt/homebrew/bin/codex app-server
+      900     1 ??       /opt/homebrew/bin/codex exec nightly report
+      950     1 ??       /Applications/Codex.app/Contents/MacOS/Codex
+      960   950 ??       /Applications/Codex.app/Contents/Resources/codex app-server
+    """
+
+    static func state(_ id: String, pid: Int32, state: String, at: Double, cwd: String = "/w/b") -> CodexHookState {
+        CodexHookState(session_id: id, cwd: cwd, transcript_path: nil, event: nil, state: state, pid: pid, at: at)
+    }
+
+    @Test func aHookKnowsWhoseServerRanIt() {
+        let t = ProcessTable.parse(Self.ps)
+        #expect(CodexSessions.host(of: 400, procs: t) == .session(400))
+        #expect(CodexSessions.host(of: 900, procs: t) == .session(900))
+        #expect(CodexSessions.host(of: 500, procs: t) == .shared) // the CLI's daemon
+        #expect(CodexSessions.host(of: 960, procs: t) == .shared) // the desktop app's
+        #expect(CodexSessions.host(of: 710, procs: t) == .script)
+        #expect(CodexSessions.host(of: 810, procs: t) == .script)
+        #expect(CodexSessions.host(of: 12345, procs: t) == .gone)
+        #expect(CodexSessions.host(of: nil, procs: t) == .gone)
+    }
+
+    @Test func aScriptsThreadsNeverTakeATabsPlace() {
+        let t = ProcessTable.parse(Self.ps)
+        let states = [
+            Self.state("tui", pid: 500, state: "busy", at: 100),
+            // newer, and in the same folder as the TUI: still not the TUI's
+            Self.state("pipe-busy", pid: 710, state: "busy", at: 110),
+            Self.state("pipe-old", pid: 710, state: "idle", at: 0),
+            Self.state("pipe-new", pid: 710, state: "idle", at: 950),
+            Self.state("nested", pid: 810, state: "busy", at: 900),
+        ]
+        let rows = CodexSessions.list(states: states, procs: t, now: Date(timeIntervalSince1970: 1000)) { _ in "/w/b" }
+        let byId = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+        #expect(byId["codex:tui"]?.pid == 400)
+        #expect(byId["codex:tui"]?.state == .busy)
+        #expect(byId["codex:pipe-busy"]?.kind == "sdk")
+        #expect(byId["codex:pipe-new"]?.kind == "sdk")
+        #expect(byId["codex:pipe-old"] == nil) // idle past the 2 minutes a script's thread is listed
+        #expect(byId["codex:900"]?.kind == "exec")
+
+        let claude = SessionRow(id: "claude:c1", agent: .claude, pid: 300, tty: "ttys001", sessionId: "c1", name: "c1",
+                                cwd: "/w/a", kind: "interactive", state: .busy, since: nil)
+        let kept = Nesting.withoutAutomation([claude] + rows, procs: t)
+        // a script run from a Claude session shows under it; one run by a job, or an exec with no terminal, does not
+        #expect(Set(kept.map(\.id)) == ["claude:c1", "codex:nested", "codex:tui"])
+        let top = Nesting.nest(kept, procs: t)
+        #expect(top.first { $0.id == "claude:c1" }?.children.map(\.id) == ["codex:nested"])
+    }
+
+    @Test func oldStateFilesArePruned() {
+        let t = ProcessTable.parse(Self.ps)
+        let states = [
+            Self.state("gone", pid: 999, state: "idle", at: 9000),
+            Self.state("gone-recent", pid: 999, state: "busy", at: 9900),
+            Self.state("pipe-idle-old", pid: 710, state: "idle", at: 9000),
+            Self.state("pipe-idle-recent", pid: 710, state: "idle", at: 9800),
+            Self.state("pipe-stuck", pid: 710, state: "busy", at: 5000),
+            Self.state("app-idle", pid: 500, state: "idle", at: 5000),
+            Self.state("app-waiting", pid: 500, state: "waiting", at: 5000),
+            Self.state("tui-old", pid: 400, state: "idle", at: 100),
+            Self.state("tui-new", pid: 400, state: "idle", at: 9000),
+        ]
+        let now = Date(timeIntervalSince1970: 10000)
+        let rows = CodexSessions.list(states: states, procs: t, now: now) { _ in "/elsewhere" }
+        let stale = CodexSessions.stale(states, rows: rows, procs: t, now: now).map(\.session_id)
+        #expect(Set(stale) == ["gone", "pipe-idle-old", "pipe-stuck", "app-idle", "tui-old"])
+    }
+}

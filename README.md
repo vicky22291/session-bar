@@ -40,6 +40,14 @@ Then do these two things once:
 
 `scripts/uninstall.sh` removes everything it added. Add `--purge` to also delete `~/.local/share/session-bar`.
 
+## Update
+
+```sh
+git pull && scripts/install.sh
+```
+
+Running the installer again rebuilds and restarts the app and refreshes the hook scripts. A status line or Codex hooks already in place are left as they are, with no new backup. macOS may ask again to let SessionBar control iTerm2, because each local build gets a new signature. If Codex sessions go back to `running`, trust the hooks again in `/hooks`.
+
 ## How it knows
 
 | What | Source |
@@ -53,7 +61,7 @@ Then do these two things once:
 | Codex usage | `account/rateLimits/read` on a short-lived `codex app-server`, every 5 minutes and whenever the menu opens; otherwise the last `rate_limits` in `~/.codex/sessions/**/rollout-*.jsonl` |
 | Jumping | AppleScript: find the iTerm2 session whose `tty` is the process's terminal, then select it |
 
-Sessions started by scripts (`claude -p`, the Agent SDK) are hidden unless `showAutomation` is on.
+Sessions started by scripts are hidden unless `showAutomation` is on: `claude -p` and Agent SDK runs, Codex threads a script drives through its own `codex app-server`, and `codex exec` runs with no terminal. When the script runs inside a session, they show under that session.
 
 ## Config
 

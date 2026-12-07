@@ -90,46 +90,60 @@ public enum CodexSessions {
         }
     }
 
-    /// Hook states whose process is gone for more than a few minutes are left over from a crash.
-    public static func removeStale(_ states: [CodexHookState], paths: Paths, procs: ProcessTable, now: Date) {
-        for s in states {
-            let isGone = s.pid.map { procs[$0] == nil } ?? true
-            if isGone && now.timeIntervalSince1970 - s.at > 300 {
-                try? FileManager.default.removeItem(atPath: "\(paths.codexStateDir)/\(s.session_id).json")
-            }
-        }
+    /// The process that ran a session's hooks.
+    public enum Host: Equatable {
+        /// A TUI or `codex exec`, which runs its own hooks.
+        case session(Int32)
+        /// A server with no program of its own behind it: the CLI's shared daemon or the desktop app's.
+        case shared
+        /// A server a script started to drive Codex, like an SDK client.
+        case script
+        case gone
     }
 
-    /// One row per running Codex session. A hook state belongs to the process that ran the hook;
-    /// when that was a shared app-server, it is matched to a session process by working folder.
+    public static func host(of pid: Int32?, procs: ProcessTable) -> Host {
+        guard let pid, let p = procs[pid] else { return .gone }
+        if kind(of: p) != nil { return .session(pid) }
+        let up = procs.ancestors(of: pid)
+        if p.ppid <= 1 || p.command.contains("--managed-daemon")
+            || ([p] + up).contains(where: { $0.command.contains("/Codex.app/") }) { return .shared }
+        return .script
+    }
+
+    /// How long a thread a script runs stays listed once idle; such a server can start one every few seconds.
+    static let scriptIdleShown: TimeInterval = 120
+
+    /// One row per running Codex session. A hook state belongs to the process that ran the hook:
+    /// a shared server's is matched to a session process by working folder; a script's gets a row of its own.
     public static func list(states: [CodexHookState], procs: ProcessTable, now: Date = Date(),
                             cwdOf: (Int32) -> String?) -> [SessionRow] {
         let sessionProcs = procs.byPid.values.compactMap { p in kind(of: p).map { (p, $0) } }
             .sorted { $0.0.pid < $1.0.pid }
-        let live = states.filter { s in s.pid.map { procs[$0] != nil } ?? false }
-            .sorted { $0.at > $1.at } // newest first: a process keeps its latest session
         var byPid: [Int32: CodexHookState] = [:]
-        var unplaced: [CodexHookState] = []
-        let sessionPids = Set(sessionProcs.map { $0.0.pid })
-        for s in live {
-            guard let pid = s.pid else { continue }
-            if sessionPids.contains(pid) {
-                if byPid[pid] == nil { byPid[pid] = s }
-            } else {
-                unplaced.append(s)
+        var shared: [CodexHookState] = []
+        var script: [CodexHookState] = []
+        for s in states.sorted(by: { $0.at > $1.at }) { // newest first: a process keeps its latest session
+            switch host(of: s.pid, procs: procs) {
+            case .session(let pid): if byPid[pid] == nil { byPid[pid] = s }
+            case .shared: shared.append(s)
+            case .script: script.append(s)
+            case .gone: break
             }
         }
         var cwds: [Int32: String] = [:]
-        for s in unplaced {
+        var placed = Set(byPid.values.map(\.session_id))
+        for s in shared {
             guard let cwd = s.cwd else { continue }
             let match = sessionProcs.first { p, _ in
                 guard byPid[p.pid] == nil else { return false }
                 if cwds[p.pid] == nil { cwds[p.pid] = cwdOf(p.pid) ?? "" }
                 return cwds[p.pid] == cwd
             }
-            if let (p, _) = match { byPid[p.pid] = s }
+            if let (p, _) = match {
+                byPid[p.pid] = s
+                placed.insert(s.session_id)
+            }
         }
-        let placed = Set(byPid.values.map(\.session_id))
 
         var rows: [SessionRow] = []
         for (p, kind) in sessionProcs {
@@ -145,18 +159,49 @@ public enum CodexSessions {
             row.transcriptPath = s?.transcript_path
             rows.append(row)
         }
-        // Sessions run by an app-server with no terminal process of their own, like the desktop app's.
-        // A long-running app keeps old threads' files; an idle one an hour old is left out.
-        for s in unplaced where !placed.contains(s.session_id) {
-            if SessionState(raw: s.state) == .idle && now.timeIntervalSince1970 - s.at > 3600 { continue }
+        func serverRow(_ s: CodexHookState, kind: String, name: String) -> SessionRow {
             var row = SessionRow(
                 id: "codex:\(s.session_id)", agent: .codex, pid: s.pid, tty: nil, sessionId: s.session_id,
-                name: "codex app", cwd: s.cwd ?? "", kind: "app", state: SessionState(raw: s.state),
+                name: name, cwd: s.cwd ?? "", kind: kind, state: SessionState(raw: s.state),
                 since: Date(timeIntervalSince1970: s.at))
             row.transcriptPath = s.transcript_path
-            rows.append(row)
+            return row
+        }
+        // Threads with no terminal process of their own, like the desktop app's.
+        // A long-running app keeps old threads' files; an idle one an hour old is left out.
+        for s in shared where !placed.contains(s.session_id) {
+            if SessionState(raw: s.state) == .idle && now.timeIntervalSince1970 - s.at > 3600 { continue }
+            rows.append(serverRow(s, kind: "app", name: "codex app"))
+        }
+        for s in script {
+            if SessionState(raw: s.state) == .idle && now.timeIntervalSince1970 - s.at > scriptIdleShown { continue }
+            rows.append(serverRow(s, kind: "sdk", name: "codex script"))
         }
         return rows
+    }
+
+    /// Hook states no longer worth keeping: their process is gone, a newer session took their process,
+    /// or a server's thread has sat idle (or, for a script's, stuck) long past being listed.
+    /// `rows` is what `list` made of `states`.
+    public static func stale(_ states: [CodexHookState], rows: [SessionRow], procs: ProcessTable,
+                             now: Date) -> [CodexHookState] {
+        let inUse = Set(rows.filter { $0.kind == "interactive" || $0.kind == "exec" }.map(\.sessionId))
+        return states.filter { s in
+            if inUse.contains(s.session_id) { return false }
+            let age = now.timeIntervalSince1970 - s.at
+            let isIdle = SessionState(raw: s.state) == .idle
+            switch host(of: s.pid, procs: procs) {
+            case .gone, .session: return age > 300
+            case .shared: return age > 86400 || (isIdle && age > 3600)
+            case .script: return age > 3600 || (isIdle && age > 600)
+            }
+        }
+    }
+
+    public static func remove(_ states: [CodexHookState], paths: Paths) {
+        for s in states {
+            try? FileManager.default.removeItem(atPath: "\(paths.codexStateDir)/\(s.session_id).json")
+        }
     }
 
     /// A process's working folder, from lsof.
@@ -193,10 +238,11 @@ public final class CodexThreadNames: @unchecked Sendable {
 }
 
 /// Puts each Codex run under the session it was started from (a Claude session or a Codex one).
+/// A script's server thread goes under a session when the script was started from one.
 public enum Nesting {
     public static func nest(_ rows: [SessionRow], procs: ProcessTable) -> [SessionRow] {
         var byPid: [Int32: String] = [:]
-        for r in rows { if let pid = r.pid, r.kind != "app" { byPid[pid] = r.id } }
+        for r in rows { if let pid = r.pid, r.kind != "app" && r.kind != "sdk" { byPid[pid] = r.id } }
         var parentOf: [String: String] = [:]
         for r in rows where r.agent == .codex {
             guard let pid = r.pid, r.kind != "app" else { continue }
@@ -217,5 +263,12 @@ public enum Nesting {
             r.children = children(of: r.id)
             return r
         }
+    }
+
+    /// `rows` without what scripts started (`isAutomation`), except where it runs under a session that stays.
+    public static func withoutAutomation(_ rows: [SessionRow], procs: ProcessTable) -> [SessionRow] {
+        func ids(_ rs: [SessionRow]) -> [String] { rs.flatMap { [$0.id] + ids($0.children) } }
+        let kept = Set(ids(nest(rows, procs: procs).filter { !$0.isAutomation }))
+        return rows.filter { kept.contains($0.id) }
     }
 }

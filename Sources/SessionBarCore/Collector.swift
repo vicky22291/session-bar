@@ -79,24 +79,25 @@ public final class Collector: @unchecked Sendable {
         }
 
         let states = CodexSessions.readStates(paths)
-        CodexSessions.removeStale(states, paths: paths, procs: procs, now: now)
         cwdCache = cwdCache.filter { procs[$0.key] != nil }
-        var codexRows = CodexSessions.list(states: states, procs: procs, now: now) { [self] pid in
+        let codexRows = CodexSessions.list(states: states, procs: procs, now: now) { [self] pid in
             if let c = cwdCache[pid] { return c }
             let c = CodexSessions.cwd(of: pid)
             cwdCache[pid] = c ?? ""
             return c
         }
-        for i in codexRows.indices {
-            if let path = codexRows[i].transcriptPath, let t = transcripts.read(path, scan: Transcripts.scanCodex) {
-                apply(t, to: &codexRows[i])
-                if codexRows[i].cwd.isEmpty { codexRows[i].cwd = t.seen.cwd }
+        CodexSessions.remove(CodexSessions.stale(states, rows: codexRows, procs: procs, now: now), paths: paths)
+        rows += codexRows
+        if !cfg.showAutomation { rows = Nesting.withoutAutomation(rows, procs: procs) }
+        for i in rows.indices where rows[i].agent == .codex {
+            if let path = rows[i].transcriptPath, let t = transcripts.read(path, scan: Transcripts.scanCodex) {
+                apply(t, to: &rows[i])
+                if rows[i].cwd.isEmpty { rows[i].cwd = t.seen.cwd }
             }
-            if !codexRows[i].sessionId.isEmpty, let n = threadNames.name(codexRows[i].sessionId, paths: paths) {
-                codexRows[i].title = n
+            if !rows[i].sessionId.isEmpty, let n = threadNames.name(rows[i].sessionId, paths: paths) {
+                rows[i].title = n
             }
         }
-        rows += codexRows
         transcripts.keepOnly(Set(rows.compactMap(\.transcriptPath)))
 
         let folders = rows.map { Codes.folder(of: $0.cwd, home: paths.home, workspaceRoot: cfg.workspaceRoot) }

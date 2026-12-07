@@ -19,7 +19,8 @@ public struct Config: Codable, Sendable, Equatable {
     /// One-line "now:" summaries written by a small model.
     public var summaries: Bool = true
     public var summaryModel: String = "haiku"
-    /// Also list Claude sessions started by scripts (`claude -p`, the Agent SDK).
+    /// Also list sessions scripts started: `claude -p` and Agent SDK runs, Codex threads a script drives
+    /// through its own `codex app-server`, and `codex exec` runs with no terminal. Under a session they always show.
     public var showAutomation: Bool = false
     public var pollSeconds: Double = 3
     /// How often to ask Codex for live usage; 0 turns it off.

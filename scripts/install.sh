@@ -68,10 +68,11 @@ if [ "$DO_CODEX" = 1 ]; then
   echo "== Codex hooks"
   HOOKS="$HOME/.codex/hooks.json"
   mkdir -p "$HOME/.codex"
-  if [ -f "$HOOKS" ]; then backup "$HOOKS"; else echo '{"hooks":{}}' >"$HOOKS"; fi
+  current='{"hooks":{}}'
+  [ -f "$HOOKS" ] && current=$(cat "$HOOKS")
   tmp=$(mktemp)
   # Add one handler per event, keeping whatever else is there; re-running replaces ours instead of duplicating it.
-  jq --arg cmd "$BIN/codex-hook" '
+  printf '%s' "$current" | jq --arg cmd "$BIN/codex-hook" '
     def ours($async; $timeout):
       {hooks: [{type: "command", command: $cmd} + (if $async then {async: true} else {} end)
                                                 + (if $timeout then {timeout: $timeout} else {} end)]};
@@ -86,9 +87,17 @@ if [ "$DO_CODEX" = 1 ]; then
     | put("Stop"; ours(true; null))
     | put("Interrupt"; ours(false; 3))
     | put("SessionEnd"; ours(false; 1))
-  ' "$HOOKS" >"$tmp" && mv "$tmp" "$HOOKS"
-  echo "  wrote $HOOKS"
-  echo "  Codex runs a new hook only after you trust it: in a codex session, type /hooks and trust them."
+  ' >"$tmp"
+  # An update that changes nothing leaves the file, and Codex's trust in it, alone.
+  if [ -f "$HOOKS" ] && [ "$(jq -S . "$HOOKS")" = "$(jq -S . "$tmp")" ]; then
+    rm -f "$tmp"
+    echo "  already set"
+  else
+    backup "$HOOKS"
+    mv "$tmp" "$HOOKS"
+    echo "  wrote $HOOKS"
+    echo "  Codex runs a new hook only after you trust it: in a codex session, type /hooks and trust them."
+  fi
 fi
 
 if [ "$DO_LOGIN" = 1 ]; then
