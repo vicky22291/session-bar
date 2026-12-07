@@ -94,7 +94,7 @@ public enum CodexSessions {
     public enum Host: Equatable {
         /// A TUI or `codex exec`, which runs its own hooks.
         case session(Int32)
-        /// A server with no program of its own behind it: the CLI's shared daemon or the desktop app's.
+        /// A server with no program of its own behind it: the CLI's shared daemon, or one a desktop app runs.
         case shared
         /// A server a script started to drive Codex, like an SDK client.
         case script
@@ -104,9 +104,9 @@ public enum CodexSessions {
     public static func host(of pid: Int32?, procs: ProcessTable) -> Host {
         guard let pid, let p = procs[pid] else { return .gone }
         if kind(of: p) != nil { return .session(pid) }
-        let up = procs.ancestors(of: pid)
-        if p.ppid <= 1 || p.command.contains("--managed-daemon")
-            || ([p] + up).contains(where: { $0.command.contains("/Codex.app/") }) { return .shared }
+        // An app's own program (…/X.app/Contents/MacOS/X) started it: a desktop app, not a script.
+        let byApp = procs[p.ppid]?.command.contains(".app/Contents/MacOS/") ?? false
+        if p.ppid <= 1 || p.command.contains("--managed-daemon") || byApp { return .shared }
         return .script
     }
 

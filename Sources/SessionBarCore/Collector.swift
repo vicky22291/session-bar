@@ -39,6 +39,8 @@ public final class Collector: @unchecked Sendable {
     private let transcripts = TranscriptCache()
     private let threadNames = CodexThreadNames()
     private var cwdCache: [Int32: String] = [:]
+    /// When each daemon thread's current state began, as far as this app has seen.
+    private var daemonSince: [String: (state: SessionState, at: Date)] = [:]
 
     private let lock = NSLock()
     private var summaries: [String: (version: Int, at: Date, text: String)] = [:]
@@ -80,13 +82,21 @@ public final class Collector: @unchecked Sendable {
 
         let states = CodexSessions.readStates(paths)
         cwdCache = cwdCache.filter { procs[$0.key] != nil }
-        let codexRows = CodexSessions.list(states: states, procs: procs, now: now) { [self] pid in
+        var codexRows = CodexSessions.list(states: states, procs: procs, now: now) { [self] pid in
             if let c = cwdCache[pid] { return c }
             let c = CodexSessions.cwd(of: pid)
             cwdCache[pid] = c ?? ""
             return c
         }
         CodexSessions.remove(CodexSessions.stale(states, rows: codexRows, procs: procs, now: now), paths: paths)
+        // A TUI's session runs in Codex's shared daemon, whose thread status is the reliable "needs you".
+        if codexRows.contains(where: { $0.kind == "interactive" }),
+           let threads = CodexDaemon.threads(socket: CodexDaemon.socketPath(paths)) {
+            daemonSince = Dictionary(threads.map { t in
+                (t.id, daemonSince[t.id].flatMap { $0.state == t.state ? $0 : nil } ?? (t.state, now))
+            }, uniquingKeysWith: { a, _ in a })
+            codexRows = CodexDaemon.apply(threads, to: codexRows) { [daemonSince] t in daemonSince[t.id]?.at }
+        }
         rows += codexRows
         if !cfg.showAutomation { rows = Nesting.withoutAutomation(rows, procs: procs) }
         for i in rows.indices where rows[i].agent == .codex {

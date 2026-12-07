@@ -4,7 +4,14 @@
 # Docs: https://learn.chatgpt.com/docs/hooks
 
 input=$(cat)
-dir="${SESSION_BAR_STATE:-$HOME/.local/share/session-bar/state}/codex"
+state_dir="${SESSION_BAR_STATE:-$HOME/.local/share/session-bar/state}"
+dir="$state_dir/codex"
+
+# Debugging: while state/codex-hook.debug exists, log each call's event and field names (never their values).
+if [ -e "$state_dir/codex-hook.debug" ]; then
+  printf '%s %s\n' "$(date +%H:%M:%S)" "$(printf '%s' "$input" | jq -c '[.hook_event_name, (keys - ["hook_event_name"])]' 2>&1)" \
+    >>"$state_dir/codex-hook.log"
+fi
 
 sid=$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null)
 event=$(printf '%s' "$input" | jq -r '.hook_event_name // empty' 2>/dev/null)

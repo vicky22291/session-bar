@@ -55,7 +55,7 @@ Running the installer again rebuilds and restarts the app and refreshes the hook
 | Claude sessions and their state | `~/.claude/sessions/<pid>.json`, written by Claude Code itself; the pid is checked against `ps` |
 | Claude titles, last prompt, recent talk | the session transcript under `~/.claude/projects/` (only the new bytes are read) |
 | Codex sessions | `codex` processes in `ps` (the TUI, `exec`, `review`) |
-| Codex state | the hook writes `~/.local/share/session-bar/state/codex/<session>.json` on SessionStart, UserPromptSubmit, Pre/PostToolUse, PermissionRequest (needs you), Stop, Interrupt and SessionEnd |
+| Codex state | for a TUI, the thread status in Codex's shared daemon, read over its control socket (`~/.codex/app-server-control/`): waiting on an approval or on your answer means "needs you". Otherwise, the hook writes `~/.local/share/session-bar/state/codex/<session>.json` on SessionStart, UserPromptSubmit, Pre/PostToolUse, PermissionRequest, Stop, Interrupt and SessionEnd |
 | Which session started a Codex run | the run's parent processes |
 | Claude usage | `rate_limits` in the status line input, saved by the status line script |
 | Codex usage | `account/rateLimits/read` on a short-lived `codex app-server`, every 5 minutes and whenever the menu opens; otherwise the last `rate_limits` in `~/.codex/sessions/**/rollout-*.jsonl` |

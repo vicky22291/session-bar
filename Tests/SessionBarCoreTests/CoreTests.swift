@@ -373,3 +373,70 @@ private let home = "/Users/me"
         #expect(Set(stale) == ["gone", "pipe-idle-old", "pipe-stuck", "app-idle", "tui-old"])
     }
 }
+
+@Suite struct CodexDaemonTests {
+    @Test func framesRoundTripAtEveryLengthEncoding() {
+        for n in [0, 5, 125, 126, 65_535, 65_536] {
+            let payload = (0..<n).map { UInt8($0 % 251) }
+            var masked = UnixWebSocket.frame(opcode: 1, payload: payload, mask: [1, 2, 3, 4])
+            #expect(masked[1] & 0x80 != 0) // a client's frames are masked
+            let f = UnixWebSocket.parseFrame(&masked)
+            #expect(f?.payload == payload)
+            #expect(f?.opcode == 1 && f?.fin == true)
+            #expect(masked.isEmpty)
+        }
+        var partial = Array(UnixWebSocket.frame(opcode: 1, payload: Array("hello".utf8), mask: nil).dropLast())
+        #expect(UnixWebSocket.parseFrame(&partial) == nil) // waits for the rest
+        #expect(partial.count == 6)
+    }
+
+    @Test func threadStatusBecomesASessionState() {
+        func thread(_ status: [String: Any]) -> CodexDaemon.Thread? {
+            CodexDaemon.parse(["thread": ["id": "t1", "cwd": "/w/b", "name": "Fix it", "status": status]])
+        }
+        #expect(thread(["type": "active", "activeFlags": ["waitingOnApproval"]])?.state == .waiting)
+        #expect(thread(["type": "active", "activeFlags": ["waitingOnUserInput"]])?.state == .waiting)
+        #expect(thread(["type": "active", "activeFlags": [String]()])?.state == .busy)
+        #expect(thread(["type": "idle"])?.state == .idle)
+        #expect(thread(["type": "notLoaded"]) == nil)
+        #expect(thread(["type": "idle"])?.name == "Fix it")
+    }
+
+    @Test func aTabTakesItsThreadsStateByIdElseByFolder() {
+        func row(_ id: String, _ cwd: String, _ state: SessionState, kind: String = "interactive") -> SessionRow {
+            SessionRow(id: id.isEmpty ? "codex:1" : "codex:\(id)", agent: .codex, pid: 1, tty: "ttys001", sessionId: id,
+                       name: "codex", cwd: cwd, kind: kind, state: state, since: Date(timeIntervalSince1970: 5))
+        }
+        let threads = [
+            CodexDaemon.Thread(id: "t1", cwd: "/w/a", name: "Ask first", state: .waiting),
+            CodexDaemon.Thread(id: "t2", cwd: "/w/b", name: "", state: .busy),
+            CodexDaemon.Thread(id: "t3", cwd: "/w/c", name: "", state: .busy),
+            CodexDaemon.Thread(id: "t4", cwd: "/w/c", name: "", state: .idle),
+        ]
+        let rows = [
+            row("t1", "/w/a", .busy),                  // the hooks said busy; the daemon knows it waits
+            row("", "/w/b", .running),                 // no hooks: the only thread in its folder
+            row("", "/w/c", .running),                 // two threads in its folder: left alone
+            row("t9", "/w/b", .busy, kind: "exec"),    // not a TUI
+        ]
+        let at = Date(timeIntervalSince1970: 99)
+        let out = CodexDaemon.apply(threads, to: rows) { _ in at }
+        #expect(out[0].state == .waiting && out[0].since == at && out[0].title == "Ask first")
+        #expect(out[1].sessionId == "t2" && out[1].id == "codex:t2" && out[1].state == .busy)
+        #expect(out[2].sessionId == "" && out[2].state == .running)
+        #expect(out[3] == rows[3])
+        let same = CodexDaemon.apply([CodexDaemon.Thread(id: "t1", cwd: "/w/a", name: "", state: .busy)], to: [rows[0]]) { _ in at }
+        #expect(same[0].since == rows[0].since) // an unchanged state keeps the hook's time
+    }
+
+    @Test func aServerAnAppStartedIsTheAppsNotAScripts() {
+        let t = ProcessTable.parse("""
+              10     1 ??       /Applications/Other.app/Contents/MacOS/Other
+              11    10 ??       /Applications/Other.app/Contents/Resources/codex app-server --listen stdio://
+              20    11 ??       /Applications/Other.app/Contents/Resources/node_repl
+              21    20 ??       /Applications/Other.app/Contents/Resources/codex app-server --listen stdio://
+            """)
+        #expect(CodexSessions.host(of: 11, procs: t) == .shared)
+        #expect(CodexSessions.host(of: 21, procs: t) == .script) // a helper a tool started
+    }
+}
