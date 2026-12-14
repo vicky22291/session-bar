@@ -5,6 +5,7 @@ build:
 
 test:
 	swift test
+	scripts/test-statusline.sh
 
 app:
 	scripts/build-app.sh

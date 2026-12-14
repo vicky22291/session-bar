@@ -5,6 +5,7 @@ A macOS menu bar app for people who run several Claude Code and Codex sessions a
 - **Who needs you.** The menu bar title counts sessions waiting on you and sessions working, for example `⚠1 ▶3 · C42 X7`.
 - **Jump to the tab.** Click a session, or press 1–9 with the menu open, and iTerm2 brings its tab to the front.
 - **Weekly usage.** It shows Claude and Codex weekly limits (and Claude's 5-hour window, when Claude sends it), with reset times.
+- **One status line for both agents.** Claude Code and Codex draw the same two lines at the bottom of each session (see [Status line](#status-line)).
 - **What each session is doing.** Each row shows a one-line "now:" summary written by Claude Haiku (optional) and the last prompt.
 - **Notifications.** You get one when a session starts waiting on you. Clicking it goes to that session.
 - **Codex runs in context.** A `codex exec` started from inside a Claude session is listed under that session.
@@ -29,9 +30,10 @@ scripts/install.sh            # options: --no-claude --no-codex --no-login
 `install.sh` does the following, and backs up each file it changes to `<file>.bak-session-bar-<time>`:
 
 1. builds `SessionBar.app`, copies it to `~/Applications`, and adds a LaunchAgent so it starts at login
-2. installs two small hook scripts into `~/.local/share/session-bar/bin`
-3. sets Claude Code's `statusLine`, but only if you have none. The status line is the only documented place Claude Code exposes usage limits. It prints `model · folder · 5h N% · 7d N%` and saves the limits for the app.
+2. installs the hook and status line scripts into `~/.local/share/session-bar/bin`
+3. sets Claude Code's `statusLine`, but only if you have none. The status line is the only documented place Claude Code exposes usage limits. It draws the [status line](#status-line) and saves the limits for the app.
 4. adds Codex lifecycle hooks to `~/.codex/hooks.json`, which report each Codex session's state
+5. sets up Codex's status line in `~/.codex/config.toml`: adds the `session-bar` MCP server (`codex mcp add`), turns on the experimental **Custom status line** feature, and picks SessionBar as the provider, unless you have already picked one
 
 Then do these two things once:
 
@@ -46,7 +48,24 @@ Then do these two things once:
 git pull && scripts/install.sh
 ```
 
-Running the installer again rebuilds and restarts the app and refreshes the hook scripts. A status line or Codex hooks already in place are left as they are, with no new backup. macOS may ask again to let SessionBar control iTerm2, because each local build gets a new signature. If Codex sessions go back to `running`, trust the hooks again in `/hooks`.
+Running the installer again rebuilds and restarts the app and refreshes the hook and status line scripts. A status line, status line provider or Codex hooks already in place are left as they are, with no new backup. macOS may ask again to let SessionBar control iTerm2, because each local build gets a new signature. If Codex sessions go back to `running`, trust the hooks again in `/hooks`.
+
+## Status line
+
+Claude Code and Codex show the same two lines, from one layout (`hooks/statusline.jq`):
+
+```
+Fix the parser · /home/user/projects/demo
+Model X (high effort) │ Context 30% (123k/400k) │ Usage 5h 41% (resets Thu 17:30) · week 12% (resets Sun 11:30)
+```
+
+- The session's name, then the full path of its working folder.
+- The model and its reasoning effort, how much of the context window is used, and the plan's usage limits with their reset times. Percentages are green below 50 %, yellow from 50 % and red from 80 %.
+- A field the agent doesn't send is left out: a session with no name, the context before the first reply, a limit the plan doesn't have.
+
+Claude Code runs `claude-statusline` as its `statusLine` command. Codex has no command status line, so `codex-statusline` is a small stdio MCP server for Codex's Custom status line: Codex sends it the shown thread's state about once a second, and it answers with the same lines as a Codex UI tree. Both are `jq` programs. `scripts/test-statusline.sh` (part of `make test`) checks that the same session draws the same lines in both.
+
+If you keep your own Claude `statusLine`, have it also run `~/.local/share/session-bar/bin/claude-statusline >/dev/null` on the same input, so the app still gets Claude's limits. In Codex, `/statusline` switches between SessionBar and the built-in line.
 
 ## How it knows
 
@@ -101,6 +120,7 @@ The logic lives in `Sources/SessionBarCore` (no UI, all tested). The SwiftUI men
 - Claude's numbers are only as fresh as the last reply in any Claude session, because Claude Code passes them only to the status line.
 - Whether an interactive Codex session's hooks run in its own process or in a shared app-server isn't documented. SessionBar handles both: a hook from a shared server is matched to a session by working folder.
 - Builds are ad-hoc signed, so macOS may ask for iTerm2 control again after a rebuild.
+- Codex's Custom status line is an experimental feature. Its MCP server is also listed among each Codex session's tools, as `statusline`, which does nothing useful when called.
 
 ## License
 

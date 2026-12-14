@@ -1,9 +1,10 @@
 #!/bin/sh
 # Installs SessionBar for the current user:
 #   1. the app, in ~/Applications, started at login by a LaunchAgent
-#   2. the hook scripts, in ~/.local/share/session-bar/bin
+#   2. the hook and status line scripts, in ~/.local/share/session-bar/bin
 #   3. Claude Code's statusLine (only if none is set), which saves Claude's usage limits
 #   4. Codex hooks in ~/.codex/hooks.json, which report each Codex session's state
+#   5. Codex's status line: our MCP provider, the Custom status line feature, and the provider choice (only if none is set)
 # Options: --no-claude  --no-codex  --no-login
 # Every file it changes is backed up first, next to the original, as <file>.bak-session-bar-<time>.
 set -eu
@@ -42,8 +43,10 @@ echo "  installed $APP"
 echo "== hook scripts"
 mkdir -p "$BIN" "$DATA/state/codex"
 install -m 755 hooks/claude-statusline.sh "$BIN/claude-statusline"
+install -m 755 hooks/codex-statusline.sh "$BIN/codex-statusline"
+install -m 644 hooks/statusline.jq "$BIN/statusline.jq"
 install -m 755 hooks/codex-hook.sh "$BIN/codex-hook"
-echo "  installed $BIN/claude-statusline, $BIN/codex-hook"
+echo "  installed $BIN/claude-statusline, $BIN/codex-statusline, $BIN/statusline.jq, $BIN/codex-hook"
 
 if [ "$DO_CLAUDE" = 1 ]; then
   echo "== Claude Code status line"
@@ -97,6 +100,49 @@ if [ "$DO_CODEX" = 1 ]; then
     mv "$tmp" "$HOOKS"
     echo "  wrote $HOOKS"
     echo "  Codex runs a new hook only after you trust it: in a codex session, type /hooks and trust them."
+  fi
+fi
+
+if [ "$DO_CODEX" = 1 ]; then
+  echo "== Codex status line"
+  CONFIG="$HOME/.codex/config.toml"
+  if ! command -v codex >/dev/null; then
+    echo "  codex not found: skipped"
+  else
+    backed_up=0
+    backup_once() { [ "$backed_up" = 1 ] || { backup "$CONFIG"; backed_up=1; }; }
+    # 1. Our stdio MCP server, which draws the line.
+    server=$(codex mcp get session-bar --json 2>/dev/null | jq -r '.transport.command // empty' || true)
+    if [ "$server" = "$BIN/codex-statusline" ]; then
+      echo "  MCP server session-bar already added"
+    elif [ -n "$server" ]; then
+      echo "  an MCP server named session-bar already runs $server: left alone"
+    else
+      backup_once
+      codex mcp add session-bar -- "$BIN/codex-statusline" >/dev/null
+      echo "  added MCP server session-bar"
+    fi
+    # 2. The experimental feature that lets an MCP server draw the footer (/experimental → Custom status line).
+    if [ "$(codex features list 2>/dev/null | awk '$1 == "tui_extensions_statusline" { print $3 }')" = true ]; then
+      echo "  Custom status line already enabled"
+    else
+      backup_once
+      codex features enable tui_extensions_statusline >/dev/null
+      echo "  enabled Custom status line"
+    fi
+    # 3. The provider choice, as /statusline saves it. A choice already made is never overwritten.
+    if grep -q 'status_line_provider' "$CONFIG" 2>/dev/null; then
+      if grep -A2 '^\[tui\.status_line_provider\]' "$CONFIG" | grep -q '^server = "session-bar"'; then
+        echo "  status line provider already set"
+      else
+        echo "  you already chose a status line provider: left alone. To use ours: /statusline, then pick SessionBar."
+      fi
+    else
+      backup_once
+      printf '\n[tui.status_line_provider]\nserver = "session-bar"\ntool = "statusline"\n' >>"$CONFIG"
+      echo "  set the status line provider in $CONFIG"
+    fi
+    echo "  Open Codex sessions show it after a restart. If not: /statusline, Choose a status line provider, SessionBar."
   fi
 fi
 

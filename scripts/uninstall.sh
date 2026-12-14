@@ -1,5 +1,5 @@
 #!/bin/sh
-# Removes what install.sh added: the app, its LaunchAgent, our statusLine and our Codex hooks.
+# Removes what install.sh added: the app, its LaunchAgent, our statusLine, our Codex hooks and our Codex status line.
 # Leaves ~/.local/share/session-bar (config, state) unless you pass --purge.
 set -eu
 
@@ -30,6 +30,24 @@ if [ -f "$HOOKS" ]; then
     .hooks |= with_entries(.value |= map(select(all(.hooks[]?; .command != $cmd))) | select(.value | length > 0))
   ' "$HOOKS" >"$tmp" && mv "$tmp" "$HOOKS"
   echo "removed our hooks from $HOOKS"
+fi
+
+CONFIG="$HOME/.codex/config.toml"
+if command -v codex >/dev/null && [ -f "$CONFIG" ]; then
+  ours_server=$( [ "$(codex mcp get session-bar --json 2>/dev/null | jq -r '.transport.command // empty' || true)" = "$BIN/codex-statusline" ] && echo 1 || true)
+  ours_provider=$(grep -A2 '^\[tui\.status_line_provider\]' "$CONFIG" | grep -q '^server = "session-bar"' && echo 1 || true)
+  if [ -n "$ours_server$ours_provider" ]; then
+    cp -p "$CONFIG" "$CONFIG.bak-session-bar-$STAMP"
+    if [ -n "$ours_server" ]; then
+      codex mcp remove session-bar >/dev/null
+      echo "removed MCP server session-bar from $CONFIG"
+    fi
+    if [ -n "$ours_provider" ]; then
+      tmp=$(mktemp)
+      awk '/^\[/ { skip = ($0 == "[tui.status_line_provider]") } !skip' "$CONFIG" >"$tmp" && mv "$tmp" "$CONFIG"
+      echo "removed our status line provider from $CONFIG (Custom status line stays enabled in /experimental)"
+    fi
+  fi
 fi
 
 if [ "${1:-}" = "--purge" ]; then

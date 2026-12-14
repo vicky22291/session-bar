@@ -16,7 +16,9 @@ SessionBar (SwiftUI MenuBarExtra, .window style)
     Codes          folder → 3-letter code
     ITerm          AppleScript select by tty
 hooks/
-  claude-statusline.sh   prints the status line, saves rate_limits
+  statusline.jq          the status line layout: each agent's input → one view → lines → ANSI text or a Codex UI tree
+  claude-statusline.sh   Claude Code's statusLine command: prints the status line, saves rate_limits
+  codex-statusline.sh    Codex's status line provider: a stdio MCP server (one jq process) drawing the same lines
   codex-hook.sh          writes the Codex session's state on each lifecycle event
 ```
 
@@ -31,9 +33,11 @@ hooks/
 6. **Summaries run through `claude -p`**, with `--no-session-persistence --tools "" --strict-mcp-config --setting-sources ""`. Not `--bare`: it skips the Keychain, so subscription sign-in fails. A summary is refreshed when the talk changes: at once for a finished turn, at most every 3 minutes while busy. The calls' own sessions are `entrypoint: sdk-cli`, which the board hides.
 7. **Tabs are found by tty through AppleScript**, not iTerm's `it2` CLI. `it2` needs the Python API cookie that processes inside iTerm get and a menu bar app does not.
 8. **Polling, not FSEvents.** One poll reads a few small JSON files, runs one `ps`, and reads only new transcript bytes. Every 3 s is cheap and simple.
+9. **One status line layout, drawn for each agent.** Claude Code runs a command and prints its output; Codex has no command status line, only built-in items or an MCP provider (the experimental Custom status line, `tui_extensions_statusline`), which returns a UI tree on each `resources/read`. So `statusline.jq` turns each agent's input into one view and one list of styled lines, and draws them as ANSI text for Claude and as a UI tree for Codex. The layout is written once and the two can't drift; `scripts/test-statusline.sh` feeds both the same session and compares the text. The Codex provider is a single long-running `jq` (no Python or Node needed): it reads one JSON-RPC request per line and answers unbuffered. A failed draw returns a `null` tree, which clears the footer instead of ending the server, since Codex stops reading a provider after a transport failure. Usage windows are named by length, as in the app: Codex may send only the weekly window, in the first slot.
 
 ## Files written
 
 - `~/.local/share/session-bar/state/claude-usage.json`, by the status line
 - `~/.local/share/session-bar/state/codex/<session>.json`, by the Codex hook; removed on SessionEnd, or by the app: 5 minutes after its process is gone or a newer session took its process, 10 minutes after a script's thread went idle, an hour after a shared server's did
 - `~/.local/share/session-bar/summarizer/`, the empty working folder for summary calls
+- `~/.codex/config.toml`, by the installer: `[mcp_servers.session-bar]` (through `codex mcp add`), `features.tui_extensions_statusline = true` (through `codex features enable`), and `[tui.status_line_provider]` with `server = "session-bar"`, `tool = "statusline"`, the same entry `/statusline` saves, only when no provider is chosen
