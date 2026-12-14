@@ -92,7 +92,8 @@ def ansi:
 
 # Codex: a UI tree (rows in a column) in the theme's status colours.
 def ui_span:
-  ({name: "status-thread", path: "status-path", model: "status-model", effort: "magenta",
+  # Let paths inherit the terminal foreground so they stay readable on light and dark backgrounds.
+  ({name: "status-thread", model: "status-model", effort: "magenta",
     dim: "status-metadata", good: "green", warn: "yellow", bad: "red"}[.s // ""]) as $color
   | if $color == null then .t
     else {type: "text", props: ({color: $color} + (if .s == "name" then {weight: "bold"} else {} end)), children: [.t]} end;

@@ -56,6 +56,8 @@ check "codex: advertises the statusline entrypoint" "ui://session-bar/statusline
 check "codex: draws the same two lines" "$expected" "$(reply 3 | jq -r '.result.contents[0].text | fromjson
   | def leaves: if type == "string" then . elif type == "object" then (.children // [] | map(leaves) | join("")) else "" end;
     .children[] | leaves')"
+check "codex: path inherits terminal foreground" '["/home/user/projects/demo"]' \
+  "$(reply 3 | jq -c '.result.contents[0].text | fromjson | .children[0].children[-1].children')"
 check "codex: unknown method" "-32601" "$(reply 4 | jq -r '.error.code')"
 check "codex: parse error" "-32700" "$(printf '%s\n' "$replies" | jq -r 'select(.id == null) | .error.code')"
 check "codex: ping" "{}" "$(reply 5 | jq -c '.result')"
